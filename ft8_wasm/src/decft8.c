@@ -5,16 +5,15 @@
 #include <string.h>
 #include <stdio.h> // for debugging only
 
-// Simplified hash interface (you may need to implement this properly)
+// Simplified hash interface (may need to implement this properly)
 static ftx_callsign_hash_interface_t hash_if = {
     .lookup_hash = NULL,
     .save_hash = NULL
 };
 
-bool decft8_decode_symbols(const uint8_t* symbols, int symbol_count, char* decoded_text, int max_text_length)
-{
+bool decft8_decode_symbols(const uint8_t* symbols, int symbol_count, char* decoded_text, int max_text_length) {
     if (symbol_count != FT8_NN) {
-        printf("Error: Invalid symbol count. Expected %d, got %d\n", FT8_NN, symbol_count);
+        printf("Warning: Expected %d symbols, got %d\n", FT8_NN, symbol_count);
         return false;
     }
 
@@ -30,15 +29,8 @@ bool decft8_decode_symbols(const uint8_t* symbols, int symbol_count, char* decod
             // Skip Costas symbols
             continue;
         }
-        
-        uint8_t bits3 = 0;
-        for (int j = 0; j < 8; ++j) {
-            if (kFT8_Gray_map[j] == symbols[i]) {
-                bits3 = j;
-                break;
-            }
-        }
-        
+
+        uint8_t bits3 = symbols[i] & 0x07;
         for (int j = 2; j >= 0; --j) {
             if (codeword_bit_idx < FTX_LDPC_N) {
                 if (bits3 & (1 << j)) {
@@ -50,27 +42,12 @@ bool decft8_decode_symbols(const uint8_t* symbols, int symbol_count, char* decod
     }
 
     // Extract payload from codeword (first 91 bits)
-    uint8_t payload[FTX_PAYLOAD_LENGTH_BYTES];
     for (int i = 0; i < FTX_PAYLOAD_LENGTH_BYTES; ++i) {
-        payload[i] = codeword[i];
+        message.payload[i] = codeword[i];
     }
-    if (FTX_PAYLOAD_LENGTH_BYTES * 8 > FTX_LDPC_K) {
-        payload[FTX_PAYLOAD_LENGTH_BYTES - 1] &= (0xFF << (FTX_PAYLOAD_LENGTH_BYTES * 8 - FTX_LDPC_K));
-    }
-
-    // Print the payload for debugging
-    printf("Decoded payload: ");
-    for (int i = 0; i < FTX_PAYLOAD_LENGTH_BYTES; i++) {
-        printf("%02x ", payload[i]);
-    }
-    printf("\n");
-
-    // Copy the payload to the message
-    memcpy(message.payload, payload, FTX_PAYLOAD_LENGTH_BYTES);
 
     // Decode the message
-    ftx_message_rc_t rc = ftx_message_decode(&message, NULL, decoded_text);
-
+    ftx_message_rc_t rc = ftx_message_decode(&message, &hash_if, decoded_text);
     if (rc != FTX_MESSAGE_RC_OK) {
         printf("Error: Message decoding failed with code %d\n", rc);
         return false;
@@ -79,9 +56,7 @@ bool decft8_decode_symbols(const uint8_t* symbols, int symbol_count, char* decod
     return true;
 }
 
-
-bool decft8_decode_packed(const uint8_t* packed_data, int packed_size, char* decoded_text, int max_text_length)
-{
+bool decft8_decode_packed(const uint8_t* packed_data, int packed_size, char* decoded_text, int max_text_length) {
     if (packed_size != FTX_PAYLOAD_LENGTH_BYTES) {
         return false;
     }
@@ -91,6 +66,5 @@ bool decft8_decode_packed(const uint8_t* packed_data, int packed_size, char* dec
 
     // Decode the message
     ftx_message_rc_t rc = ftx_message_decode(&message, &hash_if, decoded_text);
-
     return (rc == FTX_MESSAGE_RC_OK);
 }

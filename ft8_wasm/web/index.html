@@ -88,7 +88,7 @@
             opacity: 0.9;
         }
 
-        #encode-output, #decode-output {
+        #encode-output, #decode-output, #output {
             background-color: var(--input-bg);
             padding: 10px;
             margin-top: 10px;
@@ -173,7 +173,7 @@
         <h1>FT8 Encoder/Decoder</h1> 
 -->
 
-        <h2>FT8 Encoder</h2>
+        <h2>VK3PGO FT8 Enc</h2>
         <input type="text" id="message-input" placeholder="Enter message to encode">
         <input type="number" id="base-freq-input" placeholder="Base frequency (Hz)" value="500"> Hz
         <button id="encode-button">Encode</button>
@@ -267,14 +267,19 @@
         function detectInputType(input) {
             // Remove all whitespace
             const cleanInput = input.replace(/\s+/g, '');
-            // Check if input is 79 numbers (symbols); numbers are always 1 digit
-            if (/^\d{79}$/.test(cleanInput)) {
+            
+            // Check if input is all digits (symbols)
+            if (/^\d+$/.test(cleanInput) && cleanInput.length >= 70 && cleanInput.length <= 90) {
                 return 'symbols';
             }
+            
             // Check if input is hex string (packed data)
-            if (/^([0-9A-Fa-f]{2}){10}$/.test(cleanInput)) {
+            if (cleanInput.startsWith('DATA:')) { 
+            //TODO: also allow exact hex length, require space between each pair, or no spaces at all
+                    // || (/^[0-9A-Fa-f]+$/.test(cleanInput) && cleanInput.length >= 18 && cleanInput.length <= 24)) {
                 return 'packed';
             }
+            
             // Otherwise, assume it's a message
             return 'message';
         }
@@ -520,91 +525,76 @@
 
         encodeButton.addEventListener('click', () => {
 
-  const input = normalizeInput(messageInput.value);
+            const input = normalizeInput(messageInput.value);
             const inputType = detectInputType(input);
-            const baseFreq = parseFloat(baseFreqInput.value) || 1000;
-            
+            const baseFreq = parseFloat(baseFreqInput.value) || FT8_FREQ_BASE_DEFAULT;
+
             let resultPtr;
             if (inputType === 'symbols') {
                 const symbols = input.replace(/\s+/g, '').split('').map(Number);
+                console.log("Symbols:", symbols); // Debug log
                 const symbolsPtr = Module._malloc(symbols.length);
-                Module.HEAPU8.set(symbols, symbolsPtr);
+                Module.HEAPU8.set(new Uint8Array(symbols), symbolsPtr);
+                console.log("Symbols length:", symbols.length); // Debug log
                 resultPtr = Module.ccall('decodeFT8Symbols', 'number', ['number', 'number'], [symbolsPtr, symbols.length]);
-                Module._free(symbolsPtr);
+                const decodedText = Module.UTF8ToString(resultPtr);
+                Module._free(resultPtr);
+                console.log("Decoded text:", decodedText);
+                output.innerHTML = `Symbols: ${Array.from(symbols).join('')}<br>Decoded: ${decodedText}`;
             } else if (inputType === 'packed') {
                 const packed = input.replace(/\s+/g, '').match(/.{1,2}/g).map(hex => parseInt(hex, 16));
+                console.log("Packed data:", packed); // Debug log
                 const packedPtr = Module._malloc(packed.length);
-                Module.HEAPU8.set(packed, packedPtr);
-                resultPtr = Module.ccall('decodeFT8PackedData', 'number', ['number', 'number'], [packedPtr, packed.length]);
+                Module.HEAPU8.set(new Uint8Array(packed), packedPtr);
+                console.log("Packed data length:", packed.length); // Debug log
+                const decodedText = Module.UTF8ToString(Module.ccall('decodeFT8PackedData', 'number', ['number', 'number'], [packedPtr, packed.length]));
                 Module._free(packedPtr);
+                console.log("Decoded text:", decodedText);
+                output.innerHTML = `Packed data: ${Array.from(packed).map(b => b.toString(16).padStart(2, '0')).join(' ')}<br>Decoded: ${decodedText}`;
             } else {
                 resultPtr = encodeFT8(input, baseFreq);
+
+                if (resultPtr === 0) {
+                    output.innerHTML = "Error: Invalid input";
+                    return;
+                }
+
+                const result = {
+                    packed_data: Module.getValue(resultPtr, '*'),
+                    packed_size: Module.getValue(resultPtr + 4, 'i32'),
+                    symbols: Module.getValue(resultPtr + 8, '*'),
+                    symbol_count: Module.getValue(resultPtr + 12, 'i32'),
+                    audio: Module.getValue(resultPtr + 16, '*'),
+                    audio_samples: Module.getValue(resultPtr + 20, 'i32'),
+                    decoded_text: Module.UTF8ToString(Module.getValue(resultPtr + 24, '*'))
+                };
+
+                const packedData = new Uint8Array(Module.HEAPU8.buffer, result.packed_data, result.packed_size);
+                const symbols = new Uint8Array(Module.HEAPU8.buffer, result.symbols, result.symbol_count);
+
+                const decodedMatches = normalizeInput(result.decoded_text) === normalizeInput(input);
+                const decodedStyle = decodedMatches ? '' : 'color: red;';
+
+                output.innerHTML = `Symbols: ${Array.from(symbols).join('')}<br>`;
+                output.innerHTML += `Packed data: ${Array.from(packedData).map(b => b.toString(16).padStart(2, '0')).join(' ')}<br>`;
+                output.innerHTML += `<span style="${decodedStyle}">Decoded: ${result.decoded_text}</span><br>`;
+                output.innerHTML += `Input type: ${inputType}`;
+
+                createPianoRoll(Array.from(symbols));
+
+                // Create audio buffer
+                const audioSamples = new Float32Array(Module.HEAPF32.buffer, result.audio, result.audio_samples);
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                audioBuffer = audioContext.createBuffer(1, result.audio_samples, 12000);
+                const channelData = audioBuffer.getChannelData(0);
+                channelData.set(audioSamples);
+
+                audioControls.style.display = 'block';
+                updateButtonState(false);
+                countdownDiv.style.display = 'none';
+
+                freeFT8Result(resultPtr);
             }
-
-            if (resultPtr === 0) {
-                output.innerHTML = "Error: Invalid input";
-                return;
-            }
-
-            const result = {
-                packed_data: Module.getValue(resultPtr, '*'),
-                packed_size: Module.getValue(resultPtr + 4, 'i32'),
-                symbols: Module.getValue(resultPtr + 8, '*'),
-                symbol_count: Module.getValue(resultPtr + 12, 'i32'),
-                audio: Module.getValue(resultPtr + 16, '*'),
-                audio_samples: Module.getValue(resultPtr + 20, 'i32'),
-                decoded_text: Module.UTF8ToString(Module.getValue(resultPtr + 24, '*'))
-            };
-
-            const packedData = new Uint8Array(Module.HEAPU8.buffer, result.packed_data, result.packed_size);
-            const symbols = new Uint8Array(Module.HEAPU8.buffer, result.symbols, result.symbol_count);
-
-            const decodedMatches = normalizeInput(result.decoded_text) === input;
-            const decodedStyle = decodedMatches ? '' : 'color: red;';
-
-            output.innerHTML = `Symbols: ${Array.from(symbols).join('')}<br>`;
-            output.innerHTML += `Packed data: ${Array.from(packedData).map(b => b.toString(16).padStart(2, '0')).join(' ')}<br>`;
-            output.innerHTML += `<span style="${decodedStyle}">Decoded: ${result.decoded_text}</span><br>`;
-            output.innerHTML += `Input type: ${inputType}`;
-
-            /*
-            encodeOutput.textContent = `Symbols: ${Array.from(symbols).join('')}`;
-            encodeOutput.textContent += `\nPacked data: ${Array.from(packedData).map(b => b.toString(16).padStart(2, '0')).join(' ')}`;
-            encodeOutput.textContent += `\nDecoded: ${result.decoded_text}`;
-            encodeOutput.textContent += `\nInput type: ${inputType}`;
-*/
-            
-/*
-            output.textContent = `Input type: ${inputType}\n`;
-            output.textContent += `Symbols: ${Array.from(symbols).join(' ')}\n`;
-            output.textContent += `Packed data: ${Array.from(packedData).map(b => b.toString(16).padStart(2, '0')).join(' ')}\n`;
-            output.textContent += `Decoded: ${result.decoded_text}\n`;
-*/
-
-            // Wrap symbols
-            //const symbolsContainer = document.createElement('div');
-            //symbolsContainer.style.wordBreak = 'break-all';
-            //symbolsContainer.textContent = Array.from(symbols).join('');
-            //encodeOutput.appendChild(symbolsContainer);
-
-            createPianoRoll(Array.from(symbols));
-
-            // Create audio buffer
-            const audioSamples = new Float32Array(Module.HEAPF32.buffer, result.audio, result.audio_samples);
-            audioContext = new (window.AudioContext || window.webkitAudioContext)();
-            audioBuffer = audioContext.createBuffer(1, result.audio_samples, 12000);
-            const channelData = audioBuffer.getChannelData(0);
-            channelData.set(audioSamples);
-
-            audioControls.style.display = 'block';
-            updateButtonState(false);
-            countdownDiv.style.display = 'none';
-
-            // Recreate the audio context to ensure it's in a clean state
-            audioContext = new (window.AudioContext || window.webkitAudioContext)();
-
-            // Free the memory allocated in C
-            freeFT8Result(resultPtr);
         });
 
         playAudioButton.addEventListener('click', playAudio);

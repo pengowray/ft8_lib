@@ -9,9 +9,9 @@
 #include "ft8/constants.h"
 #include "genft8.h"
 #include "decft8.h"
-//#include "ft8/pack.h"
 
 #define EMSCRIPTEN_KEEPALIVE __attribute__((used))
+
 char* allocate_string(const char* str) {
     char* result = (char*)malloc(strlen(str) + 1);
     strcpy(result, str);
@@ -52,7 +52,7 @@ char* decodeFT8PackedData(const uint8_t* packed_data, int packed_size) {
         return decoded_text;
     }
     free(decoded_text);
-    return NULL;
+    return strdup("Decoding failed");
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -94,7 +94,7 @@ FT8Result* encodeFT8(const char* message, float base_freq) {
     if (decoded_text) {
         result->decoded_text = decoded_text;
     } else {
-        result->decoded_text = strdup("Decoding failed");  // Allocate new memory with a message
+        result->decoded_text = strdup("Decoding failed");
     }
 
     return result;

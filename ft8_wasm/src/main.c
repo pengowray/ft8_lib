@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
+#include <ctype.h>
 #include "ft8/encode.h"
 #include "ft8/message.h"
 #include "ft8/constants.h"
@@ -56,8 +57,15 @@ char* decodeFT8PackedData(const uint8_t* packed_data, int packed_size) {
 
 EMSCRIPTEN_KEEPALIVE
 FT8Result* encodeFT8(const char* message, float base_freq) {
+    char uppercase_message[FTX_MAX_MESSAGE_LENGTH];
+    int i;
+    for (i = 0; message[i] && i < FTX_MAX_MESSAGE_LENGTH - 1; i++) {
+        uppercase_message[i] = toupper(message[i]);
+    }
+    uppercase_message[i] = '\0';
+
     ftx_message_t msg;
-    ftx_message_rc_t rc = ftx_message_encode(&msg, NULL, message);
+    ftx_message_rc_t rc = ftx_message_encode(&msg, NULL, uppercase_message);
     if (rc != FTX_MESSAGE_RC_OK) {
         return NULL;
     }

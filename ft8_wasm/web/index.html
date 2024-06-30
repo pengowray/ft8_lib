@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>FT8 Encoder/Decoder</title>
+    <title>FT8 Encoder by VK3PGO</title>
     <style>
         :root {
             --bg-color: #ffffff;
@@ -192,9 +192,9 @@
             <h3>Example Messages:</h3>
         </div>
 
-        <h2>Who made this?</h2>
+        <!--<h2>Who made this?</h2>-->
         <div>
-            Pengo Wray (VK3PGO). Encoding library: <a href="https://github.com/kgoba/ft8_lib">FT8_lib</a>.
+            Created by Pengo Wray (VK3PGO). Encoding library: <a href="https://github.com/kgoba/ft8_lib">FT8_lib</a>.
         </div>
 
         <div style="display: none;">
@@ -260,13 +260,19 @@
         let audioSource = null;
         let countdownInterval = null;
 
+        function normalizeInput(input) {
+            return input.trim().toUpperCase().replace(/\s+/g, ' ');
+        }
+
         function detectInputType(input) {
+            // Remove all whitespace
+            const cleanInput = input.replace(/\s+/g, '');
             // Check if input is 79 numbers (symbols); numbers are always 1 digit
-            if (/^(\d\s*){79}$/.test(input)) {
+            if (/^\d{79}$/.test(cleanInput)) {
                 return 'symbols';
             }
             // Check if input is hex string (packed data)
-            if (/^([0-9A-Fa-f]{2}\s*){10}$/.test(input)) {
+            if (/^([0-9A-Fa-f]{2}){10}$/.test(cleanInput)) {
                 return 'packed';
             }
             // Otherwise, assume it's a message
@@ -513,19 +519,20 @@
         downloadAudioButton.addEventListener('click', downloadAudio);
 
         encodeButton.addEventListener('click', () => {
-            const input = messageInput.value;
+
+  const input = normalizeInput(messageInput.value);
             const inputType = detectInputType(input);
             const baseFreq = parseFloat(baseFreqInput.value) || 1000;
             
             let resultPtr;
             if (inputType === 'symbols') {
-                const symbols = input.split(/\s+/).map(Number);
+                const symbols = input.replace(/\s+/g, '').split('').map(Number);
                 const symbolsPtr = Module._malloc(symbols.length);
                 Module.HEAPU8.set(symbols, symbolsPtr);
                 resultPtr = Module.ccall('decodeFT8Symbols', 'number', ['number', 'number'], [symbolsPtr, symbols.length]);
                 Module._free(symbolsPtr);
             } else if (inputType === 'packed') {
-                const packed = input.split(/\s+/).map(hex => parseInt(hex, 16));
+                const packed = input.replace(/\s+/g, '').match(/.{1,2}/g).map(hex => parseInt(hex, 16));
                 const packedPtr = Module._malloc(packed.length);
                 Module.HEAPU8.set(packed, packedPtr);
                 resultPtr = Module.ccall('decodeFT8PackedData', 'number', ['number', 'number'], [packedPtr, packed.length]);
@@ -535,7 +542,7 @@
             }
 
             if (resultPtr === 0) {
-                output.textContent = "Error: Invalid input";
+                output.innerHTML = "Error: Invalid input";
                 return;
             }
 
@@ -549,14 +556,23 @@
                 decoded_text: Module.UTF8ToString(Module.getValue(resultPtr + 24, '*'))
             };
 
-            // Display packed data and symbols
             const packedData = new Uint8Array(Module.HEAPU8.buffer, result.packed_data, result.packed_size);
             const symbols = new Uint8Array(Module.HEAPU8.buffer, result.symbols, result.symbol_count);
 
+            const decodedMatches = normalizeInput(result.decoded_text) === input;
+            const decodedStyle = decodedMatches ? '' : 'color: red;';
+
+            output.innerHTML = `Symbols: ${Array.from(symbols).join('')}<br>`;
+            output.innerHTML += `Packed data: ${Array.from(packedData).map(b => b.toString(16).padStart(2, '0')).join(' ')}<br>`;
+            output.innerHTML += `<span style="${decodedStyle}">Decoded: ${result.decoded_text}</span><br>`;
+            output.innerHTML += `Input type: ${inputType}`;
+
+            /*
             encodeOutput.textContent = `Symbols: ${Array.from(symbols).join('')}`;
             encodeOutput.textContent += `\nPacked data: ${Array.from(packedData).map(b => b.toString(16).padStart(2, '0')).join(' ')}`;
             encodeOutput.textContent += `\nDecoded: ${result.decoded_text}`;
             encodeOutput.textContent += `\nInput type: ${inputType}`;
+*/
             
 /*
             output.textContent = `Input type: ${inputType}\n`;

@@ -395,6 +395,40 @@
         "<TNX BOB 73 GL>"
     ];
 
+    function encodeFT8Message(message) {
+        try {
+            const packedData = messageToPackedData(message);
+            const symbols = packedDataToSymbols(packedData);
+            return {
+                packedData: packedData,
+                symbols: symbols,
+                message: message
+            };
+        } catch (error) {
+            console.error("Encoding error:", error);
+            throw error;
+        }
+    }
+
+    function generateFT8Audio_test(symbols, baseFreq, sampleRate) {
+        try {
+            const audioResult = symbolsToAudio(symbols, baseFreq, sampleRate);
+            
+            // Process the audio result as needed
+            audioSamples = audioResult.audio;
+            dphiSamples = audioResult.dphi;
+            metadata = JSON.parse(audioResult.metadata);
+
+            // Create waveform visualization, etc.
+            createWaveformVisualization(audioSamples, dphiSamples, metadata);
+
+            return audioResult;
+        } catch (error) {
+            console.error("Audio generation error:", error);
+            throw error;
+        }
+    }
+
     function initializeUI() {
         const encodeButton = document.getElementById('encode-button');
         const decodeButton = document.getElementById('decode-button'); // not used (yet)
@@ -437,6 +471,7 @@
             Module._free(resultPtr);
             return result;
         };
+
         const decodeFT8PackedData = (packedPtr, length) => {
             const resultPtr = Module.ccall('decodeFT8PackedData', 'number', ['number', 'number'], [packedPtr, length]);
             if (resultPtr === 0) return null;
@@ -574,6 +609,92 @@
           } else {
             return { isValid: false };
           }
+        }
+
+        function parseFrequencyInput(input) {
+            input = input.trim();
+            
+            // easter egg
+            if (input === "-73") {
+                input = "440 (E4 G4 C5 D5 E5 F5 G5 A5)";
+            }
+
+            // Default base frequency if not provided
+            let baseFreq = 500;
+
+            // Try to parse base frequency
+            const baseFreqMatch = input.match(/^(\d+(\.\d+)?)/);
+            if (baseFreqMatch) {
+                baseFreq = parseFloat(baseFreqMatch[1]);
+            }
+
+            // Check for offsets in brackets
+            const offsetsMatch = input.match(/\((.*?)\)/);
+            
+            // If no offsets provided, use default FT8 spacing
+            if (!offsetsMatch) {
+                return { baseFreq, offsets: [0, 6.25, 12.5, 18.75, 25, 31.25, 37.5, 43.75] };
+            }
+
+            const offsetsStr = offsetsMatch[1].trim();
+            const offsetTokens = offsetsStr.split(/\s+/);
+            let offsets = [];
+
+            if (offsetTokens[0].match(/^[A-G]#?\d$/)) {
+                // Notes provided
+                offsets = offsetTokens.map(note => parseNote(note) - baseFreq);
+            } else {
+                // Numeric offsets provided
+                offsets = offsetTokens.map(offset => parseFloat(offset));
+            }
+
+            // Fill in missing offsets
+            if (offsets.length === 1) {
+                const step = offsets[0] / 7;
+                offsets = Array.from({length: 8}, (_, i) => i * step);
+            } else if (offsets.length === 2) {
+                const step = (offsets[1] - offsets[0]) / 6;
+                offsets = Array.from({length: 8}, (_, i) => offsets[0] + i * step);
+            } else if (offsets.length < 8) {
+                const lastOffset = offsets[offsets.length - 1];
+                while (offsets.length < 8) {
+                    offsets.push(lastOffset);
+                }
+            }
+
+            return { baseFreq, offsets };
+        }
+
+        function generateAudioFromSymbols(symbols, baseFreq, offsets, sampleRate) {
+            const symbolsPtr = Module._malloc(symbols.length);
+            Module.HEAPU8.set(symbols, symbolsPtr);
+
+            const offsetsPtr = Module._malloc(32); // 8 floats * 4 bytes
+            const offsetsHeap = new Float32Array(Module.HEAPU8.buffer, offsetsPtr, 8);
+            offsetsHeap.set(offsets);
+
+            const resultPtr = Module.ccall('symbolsToAudio', 'number',
+                ['number', 'number', 'number', 'number', 'number'],
+                [symbolsPtr, symbols.length, baseFreq, offsetsPtr, sampleRate]
+            );
+
+            Module._free(symbolsPtr);
+            Module._free(offsetsPtr);
+
+            if (resultPtr === 0) {
+                throw new Error("Audio generation failed");
+            }
+
+            const result = {
+                audio: new Float32Array(Module.HEAPF32.buffer, Module.getValue(resultPtr + 16, '*'), Module.getValue(resultPtr + 20, 'i32')),
+                dphi: new Float32Array(Module.HEAPF32.buffer, Module.getValue(resultPtr + 24, '*'), Module.getValue(resultPtr + 20, 'i32')),
+                metadata: Module.UTF8ToString(Module.getValue(resultPtr + 32, '*')),
+                metadata_length: Module.getValue(resultPtr + 36, 'i32')
+            };
+
+            Module._free(resultPtr);
+
+            return result;
         }
 
         function updateOutput(result, inputType, originalInput) {
@@ -918,7 +1039,155 @@
             }
         });
 
+        function handleEncode_todo_unused_deleteme() {
+            const message = messageInput.value;
+            const freqInput = baseFreqInput.value;
+            const sampleRate = parseInt(sampleRateSelect.value);
+
+            const freqData = parseFrequencyInput(freqInput);
+            if (!freqData) {
+                output.innerHTML = "Error: Invalid frequency input";
+                return;
+            }
+
+            try {
+                // First, encode the message to packed data
+                const packedData = messageToPackedData(message);
+
+                // Then, convert packed data to symbols
+                const symbols = packedDataToSymbols(packedData);
+
+                // Generate audio using the new function
+                const audioResult = generateAudioFromSymbols(symbols, freqData.baseFreq, freqData.offsets, sampleRate);
+
+                // Update UI
+                updateOutput({
+                    packed_data: packedData,
+                    packed_size: packedData.length,
+                    symbols: symbols,
+                    symbol_count: symbols.length,
+                    audio: audioResult.audio,
+                    audio_samples: audioResult.audio.length,
+                    dphi: audioResult.dphi,
+                    decoded_text: message,
+                    metadata: audioResult.metadata,
+                    metadata_length: audioResult.metadata_length
+                }, 'message', message);
+
+            } catch (error) {
+                output.innerHTML = "Error: " + error.message;
+            }
+        }
+
         encodeButton.addEventListener('click', () => {
+            let input = messageInput.value;
+            let inputType = detectInputType(input);
+
+            const freqData = parseFrequencyInput(baseFreqInput.value);
+            if (!freqData) {
+                output.innerHTML = "Error: Invalid frequency input";
+                return;
+            }
+
+            const sampleRate = parseInt(sampleRateSelect.value);
+
+            let packedData, symbols;
+
+            try {
+                switch (inputType) {
+                    case 'free text':
+                        input = normalizeBracketedFreeText(input);
+                        packedData = encodeFT8FreeText(input);
+                        break;
+                    case 'symbols':
+                        input = normalizeSymbols(input);
+                        symbols = input.split('').map(Number);
+                        break;
+                    case 'packed':
+                        input = normalizePackedData(input);
+                        packedData = new Uint8Array(input.match(/.{1,2}/g).map(byte => parseInt(byte, 16)));
+                        break;
+                    case 'telemetry':
+                        input = normalizeTelemetry(input);
+                        let result = encodeFT8Telemetry(input);
+                        if (result.error) {
+                            throw new Error(result.error);
+                        }
+                        packedData = new Uint8Array(result.result.match(/.{1,2}/g).map(byte => parseInt(byte, 16)));
+                        break;
+                    case '77 bits':
+                        packedData = new Uint8Array(binaryToHex(normalizeBinary(input)).match(/.{1,2}/g).map(byte => parseInt(byte, 16)));
+                        break;
+                    case '77 bits + CRC':
+                        symbols = binary91ToSymbols(normalizeBinary(input)).split('').map(Number);
+                        break;
+                    case '77 bits + CRC + LDPC':
+                        symbols = binary174ToSymbols(normalizeBinary(input)).split('').map(Number);
+                        break;
+                    case 'symbols (as binary)':
+                        symbols = binary195ToSymbols(normalizeBinary(input)).split('').map(Number);
+                        break;
+                    default:
+                        input = normalizeMessage(input);
+                        packedData = messageToPackedData(input);
+                }
+
+                if (!symbols && packedData) {
+                    symbols = packedDataToSymbols(packedData);
+                }
+
+                if (!symbols) {
+                    throw new Error("Failed to generate symbols");
+                }
+
+                const audioResult = generateAudioFromSymbols(symbols, freqData.baseFreq, freqData.offsets, sampleRate);
+
+                updateOutput({
+                    packed_data: packedData,
+                    packed_size: packedData ? packedData.length : 0,
+                    symbols: symbols,
+                    symbol_count: symbols.length,
+                    audio: audioResult.audio,
+                    audio_samples: audioResult.audio.length,
+                    dphi: audioResult.dphi,
+                    decoded_text: input,
+                    metadata: audioResult.metadata,
+                    metadata_length: audioResult.metadata.length
+                }, inputType, input);
+
+                if (audioResult.audio.length > 0) {
+                    setupAudioPlayback(audioResult.audio, audioResult.dphi, sampleRate, JSON.parse(audioResult.metadata));
+                } else {
+                    console.error("No audio data generated");
+                    output.textContent += "\nError: No audio data generated";
+                    audioControls.style.display = 'none';
+                }
+
+            } catch (error) {
+                output.innerHTML = "Error: " + error.message;
+                console.error(error);
+            }
+        });
+
+        function setupAudioPlayback(audioSamples, dphiSamples, sampleRate, metadata) {
+            audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: sampleRate });
+            audioBuffer = audioContext.createBuffer(1, audioSamples.length, sampleRate);
+            channelData = audioBuffer.getChannelData(0);
+            channelData.set(audioSamples);
+
+            dphiSamples = scaleToRange(dphiSamples, 190, 10); // fit in 0 to 200 (and flip?)
+
+            createWaveformVisualization(audioSamples, dphiSamples, metadata);
+
+            audioControls.style.display = 'block';
+            updateButtonState(false);
+            countdownDiv.style.display = 'none';
+        }
+
+    encodeButton.addEventListener('click', () => {
+            //old version
+            return;
+
             let resultPtr;
             try {
                 let input = messageInput.value;

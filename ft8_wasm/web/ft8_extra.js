@@ -3,9 +3,11 @@ const FT8_CHAR_TABLE_FULL = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+-./?";
 
 // Costas array for sync
 const COSTAS_ARRAY = [3, 1, 4, 0, 6, 5, 2];
-
 // CRC polynomial
 const CRC_POLYNOMIAL = 0x2757;  // 14-bit CRC polynomial without the leading 1
+
+const FTX_PAYLOAD_LENGTH_BYTES = 10;
+const FT8_NN = 79; // Total channel symbols
 
 // Parity generator matrix for (174,91) LDPC code, stored in bitpacked format (MSB first)
 // const uint8_t kFTX_LDPC_generator[FTX_LDPC_M][FTX_LDPC_K_BYTES] = [
@@ -261,6 +263,15 @@ function checkSync(symbols) {
 }
 
 function printMessageDetails(symbols) {
+    if (!symbols || symbols.length === 0) {
+        console.log("No symbols to print.");
+        return;
+    }
+    if (!symbols.match(/^[0-7]*$/)) {
+        console.log("Symbols contain invalid characters: ", symbols);
+        return;
+    }
+    
     let bitString = symbolsToBitsStrNoCosta(symbols);
 
     if (symbols && symbols.length == 79) {
@@ -548,5 +559,33 @@ function binaryToHex_V2(binary) {
   ).join('');
 }
 
+function messageToPackedData(message) {
+    const result = Module.ccall('encodeFT8', 'number', ['string', 'number', 'number'], [message, 0, 0]);
+    if (result === 0) {
+        throw new Error("Encoding failed");
+    }
+    const packedData = new Uint8Array(Module.HEAPU8.buffer, Module.getValue(result, '*'), FTX_PAYLOAD_LENGTH_BYTES);
+    Module._free(result);
+    return packedData;
+}
 
+function packedDataToSymbols(packedData) {
+    const symbolsPtr = Module.ccall('packedToSymbols', 'number', ['array'], [packedData]);
+    const symbols = new Uint8Array(Module.HEAPU8.buffer, symbolsPtr, FT8_NN);
+    const result = new Uint8Array(symbols);
+    Module._free(symbolsPtr);
+    return result;
+}
 
+function symbolsToAudio(symbols, baseFreq, sampleRate) {
+    const resultPtr = Module.ccall('symbolsToAudio', 'number', ['array', 'number', 'number'], [symbols, baseFreq, sampleRate]);
+    const result = {
+        symbols: new Uint8Array(Module.HEAPU8.buffer, Module.getValue(resultPtr + 8, '*'), FT8_NN),
+        audio: new Float32Array(Module.HEAPF32.buffer, Module.getValue(resultPtr + 16, '*'), Module.getValue(resultPtr + 20, 'i32')),
+        dphi: new Float32Array(Module.HEAPF32.buffer, Module.getValue(resultPtr + 24, '*'), Module.getValue(resultPtr + 20, 'i32')),
+        metadata: Module.UTF8ToString(Module.getValue(resultPtr + 32, '*')),
+        metadata_length: Module.getValue(resultPtr + 36, 'i32')
+    };
+    Module._free(resultPtr);
+    return result;
+}
